@@ -1,0 +1,4 @@
+# Copy to config.yaml in the repository root. Run the pipeline from src/.
+# Point this at disposable copies only. The runner moves matching photos.
+gallery_path: "../data/demo-gallery"
+similarity_threshold: 0.95

@@ -1,97 +1,82 @@
-# Photo Deduplication with Open AI's CLIP Embeddings
+# Find near-duplicate photos with CLIP
 
-This project implements a scalable image deduplication pipeline designed for large, chronologically organized photo libraries (a 1TB+ gallery stored on OneDrive). It uses CLIP-based image embeddings and cosine similarity to identify redundant images and isolate a single representative per group. The system is modular, auditable, and intended to be extended into a full photo management application.
+By [Yohannes Azeze (@yazeze2)](https://github.com/yazeze2) · [Python pipeline](src/deduper.py) · [Grouping algorithm](src/similarity.py) · [Example configuration](config.example.yaml)
 
-**Open AI's CLIP** was selected for its ability to capture **semantic-level similarity** between images, rather than relying on pixel-level or hash-based matching. Its ViT-based encoder tokenizes and embeds images into a high-dimensional space where similar scenes, people, or objects cluster naturally, even with slight variations in lighting, or background.This makes it particularly effective for detecting duplicates in real-world photo libraries, where exact copies are rare, but near-duplicates are frequent.
+A burst of photos can capture the same moment with small changes in framing, light or expression. A file hash would treat every shot as different. This project uses [CLIP](https://huggingface.co/openai/clip-vit-base-patch32) to find visually similar photos within a month and group them for review.
 
-## Motivation
+In a [recorded run on 22 photos](notebooks/explore_end_to_end.ipynb), CLIP produced one 512-dimensional vector per photo. With a 0.95 threshold, the notebook found **three groups** and moved **four files**. The run shows how the pipeline behaves on one batch. Measuring the false-match rate would require labels for the individual photos.
 
-Between burst shots, toddler motion blur, and accidental long-presses, the average modern photo library includes not just moments — but hundreds of near-identical moments. This project was implemented out of a very real need: efficiently de-cluttering a massive family photo archive without spending hours manually reviewing tiny variations in smile angles.
-The goal is to automate what’s become an absurd digital ritual: scrolling through 47 nearly identical pictures from that one backyard barbecue and thinking, "I’ll clean this up someday." Spoiler: you won’t. That’s what this pipeline is for.
+**The full pipeline moves files.** Start with the in-memory example below. Use a fresh copy of a small, local photo folder for the full run. A high similarity score can still join two pictures you want to keep.
 
-## Key Features
+## How three photos become one group
 
-Deduplication operates at the year/month folder level
+Suppose a burst contains three photos. At a threshold of 0.95, A matches B, and B matches C. A and C fall below the threshold, yet all three belong to the same group because B connects them. The implementation uses union-find to follow those connections.
 
- - Embedding generation using openai/clip-vit-base-patch32. Images are tokenized using a vision transformer (ViT) encoder within CLIP, which converts visual inputs into a sequence of patch-level embeddings. This tokenization enables semantic-level similarity detection, beyond pixel-level differences.
-    - In CLIP, the image is first resized (typically 224×224).
-    - It’s then split into smaller patches.
-    - Each patch is flattened and projected into an embedding space, similar to how text tokens are embedded.
-    - These patch embeddings form a sequence, which is passed to the vision transformer (ViT). In essence, this lets the model treat an image as a sequence just like it does with text.
+| Pair | Cosine similarity | Direct match |
+| --- | ---: | --- |
+| A and B | 0.97 | Yes |
+| B and C | 0.96 | Yes |
+| A and C | 0.90 | No |
 
- - Duplicate detection using cosine similarity + Union-Find grouping
+### Try the grouping logic without moving files
 
- - Retains one image per group and relocates others to duplicates/
+From the repository root, use a Python environment with NumPy and PyTorch. Run `cd src`, then start Python. This example uses illustrative scores and requires no photos or model download.
 
- - Produces structured logs both locally and within the OneDrive gallery
+```python
+import numpy as np
+from similarity import group_duplicates
 
- - Designed for integration with a notebook or future web interface
-
-## Directory Structure
-
-```
-image-dedupe-embeddings-based/
-├── config.yaml
-├── notebooks/
-│   └── run_deduplication.ipynb
-│   └── exploration.ipynb
-│   └── explore_end_to_end.ipynb
-├── logs/
-├── src/
-│   ├── config.py
-│   ├── scan.py
-│   ├── preprocess.py
-│   ├── embedder.py
-│   ├── similarity.py
-│   ├── file_ops.py
-│   └── deduper.py
-├── requirements.txt
-└── README.md
+photos = ["A.jpg", "B.jpg", "C.jpg"]
+scores = np.array([
+    [1.00, 0.97, 0.90],
+    [0.97, 1.00, 0.96],
+    [0.90, 0.96, 1.00],
+])
+print(group_duplicates(scores, photos, threshold=0.95))
+# [['A.jpg', 'B.jpg', 'C.jpg']]
+print(group_duplicates(scores, photos, threshold=0.97))
+# [['A.jpg', 'B.jpg']]
 ```
 
-## How It Works
+At 0.97, C stands alone. The function returns only groups with at least two members.
 
- - Specify a list of (year, month) pairs.
+## Run the photo pipeline on a copy
 
- - Images are preprocessed and embedded using CLIP.
+1. From the repository root in a fresh Python environment, install the [dependencies](requirements.txt). The embedding code uses the tensor output of Transformers 4.x.
 
- - Cosine similarity identifies semantically similar pairs.
+   ```sh
+   python -m pip install -r requirements.txt "transformers>=4.52,<5"
+   ```
 
- - Union-Find groups images above a configurable similarity threshold.
+2. Copy [config.example.yaml](config.example.yaml) to `config.yaml` in the repository root. Create the top-level `logs/` folder before running. Put copies of at least two JPEG or PNG images in `data/demo-gallery/2024/06/`. A pair of identical copies with different names makes a useful first check.
 
- - Only one image per group is retained; others are moved to a duplicates/ folder.
+   ```text
+   config.yaml
+   logs/
+   data/demo-gallery/2024/06/
+       A.jpg
+       B.jpg
+   src/
+   ```
 
- - Results are logged to both logs/ and OneDrive/Pictures/{year}/duplicates_summary/.
+3. From the root, run the following commands. The working directory matters because the default configuration and log paths are relative to `src/`. The first model load needs access to the pretrained weights unless they are already cached.
 
-### Example Usage
+   ```sh
+   cd src
+   python -c "from deduper import run_deduplication_for_months; run_deduplication_for_months([(2024, 6)])"
+   ```
 
-```
-python from deduper import run_deduplication_for_months run_deduplication_for_months([(2024, 6), (2024, 7)])
-```
-```
-Output:
-            Moved 18 duplicate files from 9 group(s) in 2024/06.
-            Summary updated for 2024/06
-```
+4. Review the files and both CSV summaries before applying any decisions to your own collection.
 
-### Requirements
+## What happens to the photos
 
- - Python 3.8+
- - Folder hierarchy structured as Pictures/{year}/{month}/
- - Jupyter (for exploratory runs and logic transparency)
- - Optional GPU acceleration for embedding generation
+- [Scan and resize](src/preprocess.py) — The [scanner](src/scan.py) searches each selected month recursively for nonempty JPG, JPEG and PNG files. Readable images become 224 × 224 RGB inputs.
+- [Embed and compare](src/embedder.py) — The model runs locally on CUDA when available, otherwise on the CPU. A dot product between normalized image vectors gives their cosine similarity.
+- [Group and move](src/file_ops.py) — The first file encountered in each group stays in place. The rest move to the month's `duplicates/` folder. There is no ranking for sharpness or composition.
+- **Review the log** — For this example, the paths are `logs/dedupe_log_2024.csv` and `data/demo-gallery/2024/duplicates_summary/dedupe_log.csv`. The logs include file paths. Keep them private. Check console warnings too, since skipped months can appear as “No duplicates found.”
 
-## Future Enhancements
+## Limits that matter in practice
 
-- Web-based UI (e.g., Streamlit or Gradio) for visual inspection and manual override
+Photos in different months are never compared. The pipeline holds a month's images in memory and builds a full similarity matrix. Doubling the photo count quadruples the number of matrix entries. Test the largest month separately before planning a larger run.
 
-- Hybrid embedding strategies combining CLIP and perceptual hashing
-
-- CLI interface for batch job execution
-
-- Integration with unit testing frameworks and CI pipeline
-
-
-
-
-
+A repeat scan also visits `duplicates/`. Start each experiment from a fresh copy. The full runner has no preview mode or automatic undo.
